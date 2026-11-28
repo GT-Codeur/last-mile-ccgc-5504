@@ -1,0 +1,137 @@
+services:
+  # ---------------- Databases (one per service) ----------------
+  user-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${USER_DB_NAME}
+      POSTGRES_USER: ${USER_DB_USER}
+      POSTGRES_PASSWORD: ${USER_DB_PASSWORD}
+    volumes:
+      - user-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [backend]
+
+  dispatch-db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${DISPATCH_DB_NAME}
+      POSTGRES_USER: ${DISPATCH_DB_USER}
+      POSTGRES_PASSWORD: ${DISPATCH_DB_PASSWORD}
+    volumes:
+      - dispatch-db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [backend]
+
+  parcel-db:
+    image: mongo:7
+    environment:
+      MONGO_INITDB_ROOT_USERNAME: ${MONGO_USER}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGO_PASSWORD}
+    volumes:
+      - parcel-db-data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping').ok"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks: [backend]
+
+  notification-db:
+    image: redis:7-alpine
+    command: ["redis-server", "--requirepass", "${REDIS_PASSWORD}", "--appendonly", "yes"]
+    environment:
+      REDIS_PASSWORD: ${REDIS_PASSWORD}
+    volumes:
+      - notification-db-data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a \"$$REDIS_PASSWORD\" ping | grep PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks: [backend]
+
+  # Fake SMTP server + web inbox, so you can see the emails without a real mail account
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "8025:8025"   # web inbox: http://localhost:8025
+    networks: [backend]
+
+  # ---------------- Microservices ----------------
+  user-service:
+    build: ./user-service
+    image: parcelflow/user-service:1.0.0
+    environment:
+      DATABASE_URL: postgresql://${USER_DB_USER}:${USER_DB_PASSWORD}@user-db:5432/${USER_DB_NAME}
+      JWT_SECRET: ${JWT_SECRET}
+    ports:
+      - "8001:8000"
+    depends_on:
+      user-db:
+        condition: service_healthy
+    networks: [backend]
+
+  dispatching-service:
+    build: ./dispatching-service
+    image: parcelflow/dispatching-service:1.0.0
+    environment:
+      DATABASE_URL: postgresql://${DISPATCH_DB_USER}:${DISPATCH_DB_PASSWORD}@dispatch-db:5432/${DISPATCH_DB_NAME}
+      PARCEL_SERVICE_URL: http://parcel-service:8000
+    ports:
+      - "8002:8000"
+    depends_on:
+      dispatch-db:
+        condition: service_healthy
+      parcel-service:
+        condition: service_started
+    networks: [backend]
+
+  parcel-service:
+    build: ./parcel-service
+    image: parcelflow/parcel-service:1.0.0
+    environment:
+      MONGO_URI: mongodb://${MONGO_USER}:${MONGO_PASSWORD}@parcel-db:27017/?authSource=admin
+      MONGO_DB: ${MONGO_DB}
+      NOTIFICATION_SERVICE_URL: http://notification-service:8000
+    ports:
+      - "8003:8000"
+    depends_on:
+      parcel-db:
+        condition: service_healthy
+      notification-service:
+        condition: service_started
+    networks: [backend]
+
+  notification-service:
+    build: ./notification-service
+    image: parcelflow/notification-service:1.0.0
+    environment:
+      REDIS_URL: redis://:${REDIS_PASSWORD}@notification-db:6379/0
+      SMTP_HOST: mailpit
+      SMTP_PORT: "1025"
+      SMTP_FROM: no-reply@parcelflow.local
+    ports:
+      - "8004:8000"
+    depends_on:
+      notification-db:
+        condition: service_healthy
+      mailpit:
+        condition: service_started
+    networks: [backend]
+
+networks:
+  backend:
+
+volumes:
+  user-db-data:
+  dispatch-db-data:
+  parcel-db-data:
+  notification-db-data:
