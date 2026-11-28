@@ -1,0 +1,113 @@
+from contextlib import asynccontextmanager
+from typing import List, Optional
+
+import requests
+from fastapi import Depends, FastAPI, HTTPException, status
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from . import clients, models, schemas
+from .database import Base, engine, get_db
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    Base.metadata.create_all(bind=engine)
+    yield
+
+
+app = FastAPI(title="Dispatching Service", version="1.0.0", lifespan=lifespan)
+
+
+# ---------- Health ----------
+@app.get("/health", tags=["health"])
+def health():
+    """Liveness: the process is up."""
+    return {"status": "ok", "service": "dispatching-service"}
+
+
+@app.get("/ready", tags=["health"])
+def ready(db: Session = Depends(get_db)):
+    """Readiness: the database answers."""
+    try:
+        db.execute(text("SELECT 1"))
+    except Exception:
+        raise HTTPException(status_code=503, detail="Database not reachable")
+    return {"status": "ready"}
+
+
+# ---------- Dispatches ----------
+@app.post("/dispatches", response_model=schemas.DispatchOut, status_code=status.HTTP_201_CREATED, tags=["dispatches"])
+def create_dispatch(payload: schemas.DispatchCreate, db: Session = Depends(get_db)):
+    """Assign a parcel to a driver. The parcel must exist and still be CREATED."""
+    try:
+        parcel = clients.get_parcel(payload.parcel_id)
+        if parcel is None:
+            raise HTTPException(status_code=404, detail="Parcel not found")
+        if parcel["status"] != "CREATED":
+            raise HTTPException(status_code=409, detail=f"Parcel is already {parcel['status']}")
+
+        dispatch = models.Dispatch(
+            parcel_id=payload.parcel_id, driver_name=payload.driver_name, vehicle=payload.vehicle, status="ASSIGNED"
+        )
+        db.add(dispatch)
+        db.flush()
+        # Update the parcel through the Parcel Service API. If this fails, nothing is saved.
+        clients.update_parcel_status(payload.parcel_id, "ASSIGNED", f"Assigned to {payload.driver_name}")
+        db.commit()
+    except clients.ParcelNotFound:
+        db.rollback()
+        raise HTTPException(status_code=404, detail="Parcel not found")
+    except clients.InvalidTransition as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail=exc.detail)
+    except requests.RequestException:
+        db.rollback()
+        raise HTTPException(status_code=503, detail="Parcel Service is unavailable")
+    db.refresh(dispatch)
+    return dispatch
+
+
+@app.get("/dispatches", response_model=List[schemas.DispatchOut], tags=["dispatches"])
+def list_dispatches(
+    driver_name: Optional[str] = None,
+    parcel_id: Optional[str] = None,
+    skip: int = 0,
+    limit: int = 50,
+    db: Session = Depends(get_db),
+):
+    query = db.query(models.Dispatch)
+    if driver_name:
+        query = query.filter(models.Dispatch.driver_name == driver_name)
+    if parcel_id:
+        query = query.filter(models.Dispatch.parcel_id == parcel_id)
+    return query.order_by(models.Dispatch.id).offset(max(skip, 0)).limit(min(limit, 200)).all()
+
+
+@app.get("/dispatches/{dispatch_id}", response_model=schemas.DispatchOut, tags=["dispatches"])
+def get_dispatch(dispatch_id: int, db: Session = Depends(get_db)):
+    dispatch = db.get(models.Dispatch, dispatch_id)
+    if not dispatch:
+        raise HTTPException(status_code=404, detail="Dispatch not found")
+    return dispatch
+
+
+@app.patch("/dispatches/{dispatch_id}/status", response_model=schemas.DispatchOut, tags=["dispatches"])
+def update_dispatch_status(dispatch_id: int, payload: schemas.DispatchStatusUpdate, db: Session = Depends(get_db)):
+    """Move a delivery forward. The Parcel Service checks the change is allowed and notifies the customer."""
+    dispatch = db.get(models.Dispatch, dispatch_id)
+    if not dispatch:
+        raise HTTPException(status_code=404, detail="Dispatch not found")
+    new_status = payload.status.value
+    try:
+        clients.update_parcel_status(dispatch.parcel_id, new_status, payload.note)
+    except clients.ParcelNotFound:
+        raise HTTPException(status_code=404, detail="Parcel no longer exists")
+    except clients.InvalidTransition as exc:
+        raise HTTPException(status_code=409, detail=exc.detail)
+    except requests.RequestException:
+        raise HTTPException(status_code=503, detail="Parcel Service is unavailable")
+    dispatch.status = new_status
+    db.commit()
+    db.refresh(dispatch)
+    return dispatch
