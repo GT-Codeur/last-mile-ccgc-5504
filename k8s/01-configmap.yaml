@@ -1,0 +1,13 @@
+# Non-secret settings. Passwords and the JWT secret live in the Secret "parcelflow-secrets".
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: parcelflow-config
+  namespace: parcelflow
+data:
+  # Kubernetes DNS: the Service name is the host name (same namespace)
+  PARCEL_SERVICE_URL: "http://parcel-service:8000"
+  NOTIFICATION_SERVICE_URL: "http://notification-service:8000"
+  SMTP_HOST: "mailpit"
+  SMTP_PORT: "1025"
+  SMTP_FROM: "no-reply@parcelflow.local"
