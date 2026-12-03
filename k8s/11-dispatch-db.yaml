@@ -1,0 +1,88 @@
+# dispatch-db: headless Service + StatefulSet with a persistent volume
+apiVersion: v1
+kind: Service
+metadata:
+  name: dispatch-db
+  namespace: parcelflow
+  labels:
+    app: dispatch-db
+    part-of: parcelflow
+spec:
+  clusterIP: None
+  selector:
+    app: dispatch-db
+  ports:
+    - name: db
+      port: 5432
+      targetPort: 5432
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: dispatch-db
+  namespace: parcelflow
+  labels:
+    app: dispatch-db
+    part-of: parcelflow
+spec:
+  serviceName: dispatch-db
+  replicas: 1
+  selector:
+    matchLabels:
+      app: dispatch-db
+  template:
+    metadata:
+      labels:
+        app: dispatch-db
+        part-of: parcelflow
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          ports:
+            - containerPort: 5432
+          env:
+            - name: POSTGRES_DB
+              valueFrom:
+                secretKeyRef:
+                  name: parcelflow-secrets
+                  key: DISPATCH_DB_NAME
+            - name: POSTGRES_USER
+              valueFrom:
+                secretKeyRef:
+                  name: parcelflow-secrets
+                  key: DISPATCH_DB_USER
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: parcelflow-secrets
+                  key: DISPATCH_DB_PASSWORD
+            - name: PGDATA
+              value: "/var/lib/postgresql/data/pgdata"
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - pg_isready -U "$POSTGRES_USER" -d "$POSTGRES_DB"
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql/data
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
