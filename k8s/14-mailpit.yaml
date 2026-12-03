@@ -1,0 +1,60 @@
+# Mailpit: fake SMTP server with a web inbox (UI on NodePort 30025)
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mailpit
+  namespace: parcelflow
+  labels:
+    app: mailpit
+    part-of: parcelflow
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: mailpit
+  template:
+    metadata:
+      labels:
+        app: mailpit
+        part-of: parcelflow
+    spec:
+      containers:
+        - name: mailpit
+          image: axllent/mailpit:latest
+          ports:
+            - containerPort: 1025
+            - containerPort: 8025
+          readinessProbe:
+            httpGet:
+              path: /
+              port: 8025
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: mailpit
+  namespace: parcelflow
+  labels:
+    app: mailpit
+    part-of: parcelflow
+spec:
+  type: NodePort
+  selector:
+    app: mailpit
+  ports:
+    - name: smtp
+      port: 1025
+      targetPort: 1025
+    - name: ui
+      port: 8025
+      targetPort: 8025
+      nodePort: 30025

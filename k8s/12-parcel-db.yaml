@@ -1,0 +1,81 @@
+# parcel-db: headless Service + StatefulSet with a persistent volume
+apiVersion: v1
+kind: Service
+metadata:
+  name: parcel-db
+  namespace: parcelflow
+  labels:
+    app: parcel-db
+    part-of: parcelflow
+spec:
+  clusterIP: None
+  selector:
+    app: parcel-db
+  ports:
+    - name: db
+      port: 27017
+      targetPort: 27017
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: parcel-db
+  namespace: parcelflow
+  labels:
+    app: parcel-db
+    part-of: parcelflow
+spec:
+  serviceName: parcel-db
+  replicas: 1
+  selector:
+    matchLabels:
+      app: parcel-db
+  template:
+    metadata:
+      labels:
+        app: parcel-db
+        part-of: parcelflow
+    spec:
+      containers:
+        - name: mongo
+          image: mongo:7
+          ports:
+            - containerPort: 27017
+          env:
+            - name: MONGO_INITDB_ROOT_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: parcelflow-secrets
+                  key: MONGO_USER
+            - name: MONGO_INITDB_ROOT_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: parcelflow-secrets
+                  key: MONGO_PASSWORD
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - mongosh --quiet --eval "db.adminCommand('ping').ok"
+            initialDelaySeconds: 10
+            periodSeconds: 10
+            timeoutSeconds: 5
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+            limits:
+              cpu: 500m
+              memory: 512Mi
+          volumeMounts:
+            - name: data
+              mountPath: /data/db
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        resources:
+          requests:
+            storage: 1Gi
