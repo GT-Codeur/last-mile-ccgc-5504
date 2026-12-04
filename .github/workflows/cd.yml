@@ -1,0 +1,69 @@
+name: CD
+
+on:
+  workflow_run:            # starts when CI finishes on main
+    workflows: [CI]
+    types: [completed]
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:               # one deployment at a time
+  group: deploy
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy to minikube
+    if: github.event.workflow_run.conclusion == 'success'   # only if CI was green
+    runs-on: [self-hosted, minikube]
+    env:
+      SHA: ${{ github.event.workflow_run.head_sha }}
+      REGISTRY: ghcr.io/gt-codeur/last-mile-ccgc-5504
+      NS: parcelflow
+      SERVICES: user-service dispatching-service parcel-service notification-service
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.SHA }}
+
+      - name: Install kustomize
+        run: |
+          curl -sL "https://github.com/kubernetes-sigs/kustomize/releases/download/kustomize%2Fv5.7.1/kustomize_v5.7.1_linux_amd64.tar.gz" | tar xz -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP" >> "$GITHUB_PATH"
+
+      - name: Create the Secret from GitHub
+        env:
+          PARCELFLOW_ENV: ${{ secrets.PARCELFLOW_ENV }}
+        run: |
+          kubectl apply -f k8s/00-namespace.yaml
+          kubectl -n $NS create secret generic parcelflow-secrets \
+            --from-env-file=<(printf '%s\n' "$PARCELFLOW_ENV") \
+            --dry-run=client -o yaml | kubectl apply -f -
+
+      - name: Deploy this commit's images
+        id: deploy
+        run: |
+          cd k8s
+          for s in $SERVICES; do kustomize edit set image "parcelflow/$s=$REGISTRY/$s:$SHA"; done
+          cd ..
+          kubectl apply -k k8s/
+
+      - name: Wait until the new pods are ready
+        run: |
+          for s in $SERVICES; do kubectl -n $NS rollout status deploy/$s --timeout=180s; done
+
+      - name: Check the deployed system (e2e)
+        run: |
+          IP=$(minikube ip)
+          python3 -m venv "$RUNNER_TEMP/venv"
+          "$RUNNER_TEMP/venv/bin/pip" install -q -r tests/e2e/requirements.txt
+          USER_URL=http://$IP:30001 DISPATCH_URL=http://$IP:30002 PARCEL_URL=http://$IP:30003 \
+          NOTIFICATION_URL=http://$IP:30004 MAILPIT_URL=http://$IP:30025 \
+            "$RUNNER_TEMP/venv/bin/pytest" tests/e2e -v
+
+      - name: Roll back if anything failed
+        if: failure() && steps.deploy.outcome != 'skipped'
+        run: |
+          for s in $SERVICES; do kubectl -n $NS rollout undo deploy/$s; done
