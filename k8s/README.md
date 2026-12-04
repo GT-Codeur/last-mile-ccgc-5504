@@ -11,6 +11,7 @@ Same four services as Part 1, now running in the `parcelflow` namespace.
 | `14-mailpit.yaml` | Mailpit fake SMTP server and inbox |
 | `20`-`23` `*-service.yaml` | Deployment + Service (NodePort 30001 to 30004) for the four microservices |
 | `30-hpa.yaml` | HorizontalPodAutoscaler for parcel-service and dispatching-service (2 to 5 pods, 60% CPU) |
+| `kustomization.yaml` | Lists every manifest above; used by `kubectl apply -k k8s/` and by the CD pipeline (which sets the image tags) |
 
 ## Run it
 
