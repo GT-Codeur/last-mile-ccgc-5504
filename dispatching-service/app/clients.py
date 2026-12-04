@@ -4,6 +4,8 @@ from typing import Optional
 
 import requests
 
+from . import observability
+
 PARCEL_SERVICE_URL = os.getenv("PARCEL_SERVICE_URL", "http://parcel-service:8000")
 TIMEOUT = float(os.getenv("HTTP_TIMEOUT_SECONDS", "5"))
 
@@ -30,7 +32,9 @@ class InvalidTransition(Exception):
 
 def get_parcel(parcel_id: str) -> Optional[dict]:
     """Return the parcel, or None if it does not exist. Raises RequestException if the service is down."""
-    resp = requests.get(f"{PARCEL_SERVICE_URL}/parcels/{parcel_id}", timeout=TIMEOUT)
+    resp = requests.get(
+        f"{PARCEL_SERVICE_URL}/parcels/{parcel_id}", headers=observability.outgoing_headers(), timeout=TIMEOUT
+    )
     if resp.status_code == 404:
         return None
     resp.raise_for_status()
@@ -42,6 +46,7 @@ def update_parcel_status(parcel_id: str, dispatch_status: str, note: str = "") -
     resp = requests.patch(
         f"{PARCEL_SERVICE_URL}/parcels/{parcel_id}/status",
         json={"status": STATUS_MAP[dispatch_status], "note": note},
+        headers=observability.outgoing_headers(),
         timeout=TIMEOUT,
     )
     if resp.status_code == 404:

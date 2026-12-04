@@ -1,15 +1,27 @@
+import logging
 from contextlib import asynccontextmanager
 from typing import List
 
 import jwt
 from fastapi import Depends, FastAPI, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from prometheus_client import Counter
 from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from . import models, schemas, security
+from . import models, observability, schemas, security
 from .database import Base, engine, get_db
+
+SERVICE = "user-service"
+observability.setup_logging(SERVICE)
+logger = logging.getLogger(__name__)
+
+# Business metrics (the HTTP metrics come from observability.instrument)
+USERS_REGISTERED = Counter("parcelflow_users_registered_total", "Accounts created")
+LOGINS = Counter("parcelflow_logins_total", "Login attempts, by result", ["result"])
+for _result in ("success", "failure"):
+    LOGINS.labels(result=_result)  # so both series exist (at 0) before the first login
 
 
 @asynccontextmanager
@@ -19,6 +31,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="User Service", version="1.0.0", lifespan=lifespan)
+observability.instrument(app)
 bearer_scheme = HTTPBearer()
 
 
@@ -26,7 +39,7 @@ bearer_scheme = HTTPBearer()
 @app.get("/health", tags=["health"])
 def health():
     """Liveness: the process is up."""
-    return {"status": "ok", "service": "user-service"}
+    return {"status": "ok", "service": SERVICE}
 
 
 @app.get("/ready", tags=["health"])
@@ -57,6 +70,8 @@ def create_user(payload: schemas.UserCreate, db: Session = Depends(get_db)):
         db.rollback()
         raise HTTPException(status_code=409, detail="Email already registered")
     db.refresh(user)
+    USERS_REGISTERED.inc()
+    logger.info("user registered", extra={"user_id": user.id})
     return user
 
 
@@ -101,7 +116,11 @@ def delete_user(user_id: int, db: Session = Depends(get_db)):
 def login(payload: schemas.LoginRequest, db: Session = Depends(get_db)):
     user = db.query(models.User).filter(models.User.email == payload.email.lower()).first()
     if not user or not security.verify_password(payload.password, user.password_hash):
+        LOGINS.labels(result="failure").inc()
+        logger.warning("login failed")  # no e-mail in the logs: it is personal data
         raise HTTPException(status_code=401, detail="Invalid email or password")
+    LOGINS.labels(result="success").inc()
+    logger.info("login succeeded", extra={"user_id": user.id})
     return schemas.Token(access_token=security.create_access_token(user.id, user.email))
 
 

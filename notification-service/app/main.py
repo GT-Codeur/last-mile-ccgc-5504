@@ -1,12 +1,24 @@
+import logging
 from datetime import datetime, timezone
 from typing import List, Optional
 
 from fastapi import FastAPI, HTTPException, status
+from prometheus_client import Counter
 
-from . import mailer, schemas
+from . import mailer, observability, schemas
 from .database import redis_client
 
+SERVICE = "notification-service"
+observability.setup_logging(SERVICE)
+logger = logging.getLogger(__name__)
+
+# Business metric (the HTTP metrics come from observability.instrument)
+NOTIFICATIONS = Counter("parcelflow_notifications_total", "E-mails handled, by result (SENT or FAILED)", ["status"])
+for _state in ("SENT", "FAILED"):
+    NOTIFICATIONS.labels(status=_state)  # so both series exist (at 0) before the first e-mail
+
 app = FastAPI(title="Notification Service", version="1.0.0")
+observability.instrument(app)
 
 # Redis layout:
 #   notification:seq               counter for ids
@@ -38,7 +50,7 @@ def load_many(ids: List[str]) -> List[dict]:
 @app.get("/health", tags=["health"])
 def health():
     """Liveness: the process is up."""
-    return {"status": "ok", "service": "notification-service"}
+    return {"status": "ok", "service": SERVICE}
 
 
 @app.get("/ready", tags=["health"])
@@ -77,8 +89,14 @@ def send_notification(payload: schemas.NotificationCreate):
         pipe.lpush("notifications:all", notification_id)
         pipe.lpush(f"notifications:recipient:{recipient}", notification_id)
         pipe.execute()
-    except Exception:
+    except Exception as exc:
+        logger.error("notification not stored", extra={"error": str(exc)})
         raise HTTPException(status_code=503, detail="Database not reachable")
+    NOTIFICATIONS.labels(status=state).inc()
+    if state == "SENT":
+        logger.info("notification sent", extra={"notification_id": notification_id})
+    else:
+        logger.warning("notification failed", extra={"notification_id": notification_id, "error": error})
     return to_out(notification_id, data)
 
 

@@ -1,13 +1,28 @@
+import logging
 from contextlib import asynccontextmanager
 from typing import List, Optional
 
 import requests
 from fastapi import Depends, FastAPI, HTTPException, status
+from prometheus_client import Counter
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
-from . import clients, models, schemas
+from . import clients, models, observability, schemas
 from .database import Base, engine, get_db
+
+SERVICE = "dispatching-service"
+observability.setup_logging(SERVICE)
+logger = logging.getLogger(__name__)
+
+# Business metrics (the HTTP metrics come from observability.instrument)
+DISPATCHES_CREATED = Counter("parcelflow_dispatches_created_total", "Parcels assigned to a driver")
+DISPATCH_STATUS_CHANGES = Counter(
+    "parcelflow_dispatch_status_changes_total", "Delivery status changes, by new status", ["status"]
+)
+PARCEL_SERVICE_UNAVAILABLE = Counter(
+    "parcelflow_parcel_service_unavailable_total", "Calls to the Parcel Service that failed (down or timeout)"
+)
 
 
 @asynccontextmanager
@@ -17,13 +32,14 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Dispatching Service", version="1.0.0", lifespan=lifespan)
+observability.instrument(app)
 
 
 # ---------- Health ----------
 @app.get("/health", tags=["health"])
 def health():
     """Liveness: the process is up."""
-    return {"status": "ok", "service": "dispatching-service"}
+    return {"status": "ok", "service": SERVICE}
 
 
 @app.get("/ready", tags=["health"])
@@ -61,10 +77,14 @@ def create_dispatch(payload: schemas.DispatchCreate, db: Session = Depends(get_d
     except clients.InvalidTransition as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail=exc.detail)
-    except requests.RequestException:
+    except requests.RequestException as exc:
         db.rollback()
+        PARCEL_SERVICE_UNAVAILABLE.inc()
+        logger.warning("parcel service unavailable", extra={"parcel_id": payload.parcel_id, "error": str(exc)})
         raise HTTPException(status_code=503, detail="Parcel Service is unavailable")
     db.refresh(dispatch)
+    DISPATCHES_CREATED.inc()
+    logger.info("dispatch created", extra={"dispatch_id": dispatch.id, "parcel_id": dispatch.parcel_id})
     return dispatch
 
 
@@ -105,9 +125,17 @@ def update_dispatch_status(dispatch_id: int, payload: schemas.DispatchStatusUpda
         raise HTTPException(status_code=404, detail="Parcel no longer exists")
     except clients.InvalidTransition as exc:
         raise HTTPException(status_code=409, detail=exc.detail)
-    except requests.RequestException:
+    except requests.RequestException as exc:
+        PARCEL_SERVICE_UNAVAILABLE.inc()
+        logger.warning("parcel service unavailable", extra={"parcel_id": dispatch.parcel_id, "error": str(exc)})
         raise HTTPException(status_code=503, detail="Parcel Service is unavailable")
+    old_status = dispatch.status
     dispatch.status = new_status
     db.commit()
     db.refresh(dispatch)
+    DISPATCH_STATUS_CHANGES.labels(status=new_status).inc()
+    logger.info(
+        "dispatch status changed",
+        extra={"dispatch_id": dispatch.id, "parcel_id": dispatch.parcel_id, "from_status": old_status, "to_status": new_status},
+    )
     return dispatch
