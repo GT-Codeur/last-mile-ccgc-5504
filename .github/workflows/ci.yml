@@ -113,7 +113,7 @@ jobs:
             context: ${{ matrix.service }}
             push: true
             tags: |
-              ghcr.io/${{ env.OWNER }}/ccgc-5504-logistigo/${{ matrix.service }}:${{ github.sha }}
-              ghcr.io/${{ env.OWNER }}/ccgc-5504-logistigo/${{ matrix.service }}:latest
+              ghcr.io/${{ env.OWNER }}/last-mile-ccgc-5504/${{ matrix.service }}:${{ github.sha }}
+              ghcr.io/${{ env.OWNER }}/last-mile-ccgc-5504/${{ matrix.service }}:latest
             cache-from: type=gha
             cache-to: type=gha,mode=max
