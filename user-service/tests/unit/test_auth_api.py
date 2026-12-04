@@ -36,6 +36,20 @@ def test_bad_credentials_give_the_same_401(register, login, email, password):
     assert r.json()["detail"] == "Invalid email or password"
 
 
+@pytest.mark.parametrize("corrupted_hash", ["zz$zz", "abc$def", "", "no-dollar-sign"])
+def test_login_with_corrupted_stored_hash_returns_401_not_500(register, login, session_factory, corrupted_hash):
+    """Regression test: a damaged password_hash in the database used to crash login with a 500."""
+    from app.models import User
+
+    register()
+    with session_factory() as s:
+        s.query(User).update({User.password_hash: corrupted_hash})
+        s.commit()
+    r = login()
+    assert r.status_code == 401
+    assert r.json()["detail"] == "Invalid email or password"
+
+
 def test_login_with_missing_field_returns_422(client):
     assert client.post("/auth/login", json={"email": "alice@example.com"}).status_code == 422
 

@@ -28,14 +28,9 @@ def test_malformed_hash_without_one_dollar_is_rejected(stored):
     assert security.verify_password("password123", stored) is False
 
 
-@pytest.mark.xfail(
-    raises=ValueError,
-    strict=True,
-    reason="KNOWN BUG: verify_password does not catch the ValueError of bytes.fromhex(), "
-    "so a corrupted hash in the database makes /auth/login answer 500 instead of 401",
-)
 @pytest.mark.parametrize("stored", ["zz$zz", "abc$def"])
 def test_malformed_hex_hash_is_rejected_not_crashing(stored):
+    """Regression test: bytes.fromhex() used to raise ValueError outside the try (fixed)."""
     assert security.verify_password("password123", stored) is False
 
 

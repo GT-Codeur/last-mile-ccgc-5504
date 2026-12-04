@@ -32,6 +32,18 @@ async def lifespan(app: FastAPI):
 app = FastAPI(title="Parcel Service", version="1.0.0", lifespan=lifespan)
 
 
+def now_utc() -> datetime:
+    """Current UTC time, truncated to milliseconds: the precision MongoDB stores.
+    So the value the API returns right after a write is the same one it returns on every later read."""
+    now = datetime.now(timezone.utc)
+    return now.replace(microsecond=now.microsecond // 1000 * 1000)
+
+
+def as_utc(value: datetime) -> datetime:
+    """MongoDB keeps dates in UTC but may return them without a time zone: say it is UTC."""
+    return value.replace(tzinfo=timezone.utc) if value.tzinfo is None else value.astimezone(timezone.utc)
+
+
 def to_out(doc: dict) -> dict:
     return {
         "id": str(doc["_id"]),
@@ -42,8 +54,8 @@ def to_out(doc: dict) -> dict:
         "delivery_address": doc["delivery_address"],
         "weight_kg": doc["weight_kg"],
         "status": doc["status"],
-        "history": doc["history"],
-        "created_at": doc["created_at"],
+        "history": [{**h, "timestamp": as_utc(h["timestamp"])} for h in doc["history"]],
+        "created_at": as_utc(doc["created_at"]),
     }
 
 
@@ -73,7 +85,7 @@ def ready():
 # ---------- Parcels ----------
 @app.post("/parcels", response_model=schemas.ParcelOut, status_code=status.HTTP_201_CREATED, tags=["parcels"])
 def create_parcel(payload: schemas.ParcelCreate):
-    now = datetime.now(timezone.utc)
+    now = now_utc()
     doc = payload.model_dump()
     doc.update(
         status="CREATED",
@@ -135,7 +147,7 @@ def update_status(parcel_id: str, payload: schemas.StatusUpdate):
             status_code=409, detail=f"Cannot change status from {doc['status']} to {new_status}"
         )
 
-    entry = {"status": new_status, "note": payload.note, "timestamp": datetime.now(timezone.utc)}
+    entry = {"status": new_status, "note": payload.note, "timestamp": now_utc()}
     # The status in the filter makes sure nobody changed the parcel in between
     updated = parcels.find_one_and_update(
         {"_id": oid, "status": doc["status"]},
