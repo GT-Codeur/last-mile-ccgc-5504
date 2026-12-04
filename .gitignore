@@ -4,3 +4,7 @@ __pycache__/
 *.db
 .venv/
  k8s/examples/
+ .coverage
+ htmlcov/
+ .pytest_cache/
+ .vscode
