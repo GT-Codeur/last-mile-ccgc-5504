@@ -98,18 +98,34 @@ def test_get_by_id(client, new_parcel):
     assert {k: v for k, v in again.items() if k not in dates} == {k: v for k, v in p.items() if k not in dates}
 
 
-@pytest.mark.xfail(
-    strict=True,
-    reason="KNOWN BUG: POST returns dates in UTC ('...163703Z') but GET returns them without a time zone "
-    "and cut to milliseconds ('...163000'), because MongoDB stores naive datetimes. "
-    "Fix: MongoClient(..., tz_aware=True) in app/database.py AND round the timestamps to milliseconds "
-    "before storing them in app/main.py",
-)
 def test_dates_are_the_same_in_post_and_get(client, new_parcel):
+    """Regression test: POST used to return '...163703Z' and GET '...163000' (no time zone) (fixed)."""
     p = new_parcel()
     again = client.get(f"/parcels/{p['id']}").json()
     assert again["created_at"] == p["created_at"]
     assert again["history"] == p["history"]
+
+
+def test_every_returned_date_is_utc(client, new_parcel, stored_parcel):
+    """Covers parcels created through the API AND documents already in the database."""
+    pid = new_parcel()["id"]
+    client.patch(f"/parcels/{pid}/status", json={"status": "DISPATCHED"})
+    stored_parcel("CREATED")
+    for p in client.get("/parcels").json():
+        dates = [p["created_at"]] + [h["timestamp"] for h in p["history"]]
+        assert all(d.endswith("Z") for d in dates), dates
+
+
+def test_old_naive_dates_in_the_database_are_returned_as_utc(client, collection, stored_parcel):
+    """Documents written before the fix have dates without a time zone: they are UTC."""
+    from datetime import datetime
+
+    pid = stored_parcel("CREATED")
+    naive = datetime(2026, 1, 15, 10, 30, 0)
+    collection.update_one({}, {"$set": {"created_at": naive, "history.0.timestamp": naive}})
+    body = client.get(f"/parcels/{pid}").json()
+    assert body["created_at"] == "2026-01-15T10:30:00Z"
+    assert body["history"][0]["timestamp"] == "2026-01-15T10:30:00Z"
 
 
 @pytest.mark.parametrize("tracking", [str.upper, str.lower])

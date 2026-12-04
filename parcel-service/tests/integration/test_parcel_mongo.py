@@ -42,10 +42,14 @@ def test_full_lifecycle_on_real_mongo(client, new_parcel, notifications):
 
 
 def test_dates_survive_the_mongo_round_trip(client, new_parcel):
-    """Mongo stores dates without a time zone and with millisecond precision: the API must still answer."""
+    """A real MongoDB keeps milliseconds only and may return dates without a time zone:
+    the API must still give back exactly the dates it returned on creation, in UTC."""
     p = new_parcel()
+    client.patch(f"/parcels/{p['id']}/status", json={"status": "DISPATCHED"})
     again = client.get(f"/parcels/{p['id']}").json()
-    assert again["created_at"][:23] == p["created_at"][:23]  # same up to the millisecond
+    assert again["created_at"] == p["created_at"]
+    assert again["history"][0] == p["history"][0]
+    assert all(d.endswith("Z") for d in [again["created_at"]] + [h["timestamp"] for h in again["history"]])
 
 
 def test_status_filter_and_order_on_real_mongo(client, new_parcel):
