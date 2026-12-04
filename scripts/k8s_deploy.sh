@@ -10,8 +10,8 @@ kubectl apply -f k8s/00-namespace.yaml
 echo "2) Secret (created from your .env file, never stored in git)"
 kubectl create secret generic parcelflow-secrets --from-env-file=.env -n $NS --dry-run=client -o yaml | kubectl apply -f -
 
-echo "3) Everything else (ConfigMap, databases, services, HPA)"
-kubectl apply -f k8s/
+echo "3) Everything else (ConfigMap, databases, services, HPA), listed in k8s/kustomization.yaml"
+kubectl apply -k k8s/
 
 echo "4) Waiting for the databases"
 for db in user-db dispatch-db parcel-db notification-db; do
