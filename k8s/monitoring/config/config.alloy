@@ -1,0 +1,59 @@
+// Grafana Alloy: collects the logs of every container of the parcelflow namespace and sends them to Loki.
+// The logs are read through the Kubernetes API (like "kubectl logs"), so Alloy needs no access to the
+// node's disk. Each block below is one step; "forward_to" passes the lines to the next step.
+
+// 1. Find the pods of the namespace.
+discovery.kubernetes "pods" {
+  role = "pod"
+  namespaces {
+    names = ["parcelflow"]
+  }
+}
+
+// 2. Choose the labels the log streams get in Loki. Few labels, with few possible values:
+//    that is what keeps Loki fast. Everything else stays inside the JSON line.
+discovery.relabel "pods" {
+  targets = discovery.kubernetes.pods.targets
+
+  rule {
+    source_labels = ["__meta_kubernetes_namespace"]
+    target_label  = "namespace"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_label_app"]
+    target_label  = "app"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_name"]
+    target_label  = "pod"
+  }
+  rule {
+    source_labels = ["__meta_kubernetes_pod_container_name"]
+    target_label  = "container"
+  }
+}
+
+// 3. Read the logs of those containers.
+loki.source.kubernetes "pods" {
+  targets    = discovery.relabel.pods.output
+  forward_to = [loki.process.parcelflow.receiver]
+}
+
+// 4. For the JSON lines of our 4 services, turn the "level" field into a label, so
+//    {level="ERROR"} is a fast query. Other lines (databases, Mailpit) go through unchanged.
+loki.process "parcelflow" {
+  stage.json {
+    expressions = { level = "level" }
+  }
+  stage.labels {
+    values = { level = "" }
+  }
+  forward_to = [loki.write.local.receiver]
+}
+
+// 5. Send to Loki.
+loki.write "local" {
+  endpoint {
+    url = "http://loki:3100/loki/api/v1/push"
+  }
+}

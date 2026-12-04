@@ -1,0 +1,44 @@
+# The monitoring stack. Included by k8s/kustomization.yaml, so "kubectl apply -k k8s/" (and the CD
+# pipeline) deploys it with the application. On its own: kubectl apply -k k8s/monitoring/
+#
+# configMapGenerator turns the files of config/ and dashboards/ into ConfigMaps. Their names get a
+# hash of the content (prometheus-config-7b9h...): change a file, and the pods using it restart.
+#
+# Not here: the Secret "grafana-admin" (Grafana's admin password). It is created from .env by
+# scripts/k8s_deploy.sh, or from the PARCELFLOW_ENV GitHub secret by the CD workflow.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+resources:
+  - 00-namespace.yaml
+  - 10-prometheus.yaml
+  - 20-loki.yaml
+  - 30-alloy.yaml
+  - 40-grafana.yaml
+
+configMapGenerator:
+  - name: prometheus-config
+    namespace: monitoring
+    files:
+      - config/prometheus.yml
+      - config/alerts.yml
+  - name: loki-config
+    namespace: monitoring
+    files:
+      - config/loki.yaml
+  - name: alloy-config
+    namespace: monitoring
+    files:
+      - config/config.alloy
+  - name: grafana-datasources
+    namespace: monitoring
+    files:
+      - datasources.yaml=config/grafana-datasources.yaml
+  - name: grafana-dashboard-provider
+    namespace: monitoring
+    files:
+      - dashboards.yaml=config/grafana-dashboards.yaml
+  - name: grafana-dashboards
+    namespace: monitoring
+    files:
+      - dashboards/parcelflow.json

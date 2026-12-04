@@ -1,0 +1,11 @@
+# Tells Grafana to load every dashboard JSON file of /var/lib/grafana/dashboards at start-up
+# (the ConfigMap made from k8s/monitoring/dashboards/). Edits in the UI cannot be saved: the files
+# in git are the reference.
+apiVersion: 1
+providers:
+  - name: parcelflow
+    folder: ParcelFlow
+    type: file
+    allowUiUpdates: false
+    options:
+      path: /var/lib/grafana/dashboards
