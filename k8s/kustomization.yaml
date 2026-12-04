@@ -19,6 +19,7 @@ resources:
   - 22-parcel-service.yaml
   - 23-notification-service.yaml
   - 30-hpa.yaml
+  - monitoring        # Prometheus, Loki, Alloy, Grafana (namespace "monitoring"): see monitoring/kustomization.yaml
 
 images:
   - name: parcelflow/user-service

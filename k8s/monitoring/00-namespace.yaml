@@ -1,0 +1,7 @@
+# Separate namespace for the monitoring tools: they are not part of the application.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: monitoring
+  labels:
+    part-of: parcelflow-monitoring

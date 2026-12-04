@@ -1,0 +1,63 @@
+# Prometheus configuration. kustomize turns this file into the ConfigMap "prometheus-config":
+# when it changes, the ConfigMap gets a new name and Prometheus restarts with the new version.
+global:
+  scrape_interval: 15s       # read every target every 15 seconds
+  evaluation_interval: 15s   # check the alert rules every 15 seconds
+
+rule_files:
+  - /etc/prometheus/alerts.yml
+
+scrape_configs:
+  # Prometheus itself
+  - job_name: prometheus
+    static_configs:
+      - targets: ["localhost:9090"]
+
+  # The ParcelFlow services. Prometheus asks Kubernetes for the pods of the namespace and keeps the
+  # ones with the annotation prometheus.io/scrape: "true" (see k8s/20 to 23-*.yaml). Every pod is
+  # read separately: with 2 replicas or more (HPA) each one has its own numbers.
+  - job_name: parcelflow
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names: [parcelflow]
+    relabel_configs:
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_scrape]
+        action: keep
+        regex: "true"
+      - source_labels: [__meta_kubernetes_pod_container_init]   # skip the wait-for-db init containers
+        action: drop
+        regex: "true"
+      - source_labels: [__meta_kubernetes_pod_phase]            # skip finished pods
+        action: keep
+        regex: Running
+      - source_labels: [__meta_kubernetes_pod_annotation_prometheus_io_path]
+        target_label: __metrics_path__
+        regex: (.+)
+      - source_labels: [__meta_kubernetes_pod_ip, __meta_kubernetes_pod_annotation_prometheus_io_port]
+        regex: (.+);(\d+)
+        replacement: $1:$2
+        target_label: __address__
+      # Labels added to every series: which service, which pod
+      - source_labels: [__meta_kubernetes_pod_label_app]
+        target_label: service
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+
+  # CPU and memory of every container, measured by the kubelet (cAdvisor). Only 2 metrics of the
+  # parcelflow namespace are kept: the cAdvisor page has thousands of series we do not use.
+  - job_name: cadvisor
+    scheme: https
+    metrics_path: /metrics/cadvisor
+    kubernetes_sd_configs:
+      - role: node
+    authorization:
+      credentials_file: /var/run/secrets/kubernetes.io/serviceaccount/token
+    tls_config:
+      insecure_skip_verify: true   # minikube's kubelet uses a self-signed certificate
+    metric_relabel_configs:
+      - source_labels: [__name__, namespace]
+        regex: (container_cpu_usage_seconds_total|container_memory_working_set_bytes);parcelflow
+        action: keep

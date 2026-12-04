@@ -1,0 +1,46 @@
+# Loki in "single binary" mode: one process stores and serves the logs, on its own disk.
+# Enough for one minikube node; a real cluster would use object storage (S3...) and several replicas.
+auth_enabled: false          # one tenant only
+
+server:
+  http_listen_port: 3100
+  log_level: warn
+
+common:
+  path_prefix: /loki
+  replication_factor: 1
+  ring:
+    kvstore:
+      store: inmemory
+  storage:
+    filesystem:
+      chunks_directory: /loki/chunks
+      rules_directory: /loki/rules
+
+schema_config:
+  configs:
+    - from: "2024-01-01"
+      store: tsdb
+      object_store: filesystem
+      schema: v13
+      index:
+        prefix: index_
+        period: 24h
+
+ingester:
+  wal:
+    # Loki stops accepting logs when its disk is fuller than this (default 0.9). On minikube the
+    # volume is a folder of the laptop's disk, shared with everything else, so 90 % is reached
+    # long before Loki's own 2 Gi are used. Retention (below) keeps Loki's own usage small.
+    disk_full_threshold: 0.98
+
+limits_config:
+  retention_period: 72h      # logs older than 3 days are deleted (the disk is 2 Gi)
+
+compactor:
+  working_directory: /loki/compactor
+  retention_enabled: true
+  delete_request_store: filesystem
+
+analytics:
+  reporting_enabled: false

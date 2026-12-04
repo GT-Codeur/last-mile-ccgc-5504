@@ -1,0 +1,61 @@
+# Alert rules, checked by Prometheus every 15 s. "for": how long the condition must last before the
+# alert fires (avoids alerts on a 1-second blip). Firing alerts are shown in Prometheus (Alerts tab)
+# and in Grafana (Alerting > Alert rules, and the "Firing alerts" panel of the ParcelFlow dashboard).
+groups:
+  - name: parcelflow
+    rules:
+      - alert: ServiceDown
+        expr: up{job="parcelflow"} == 0
+        for: 1m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.pod }} ({{ $labels.service }}) does not answer"
+          description: "Prometheus could not read /metrics of this pod for 1 minute."
+
+      - alert: ServiceDegraded
+        expr: count by (service) (up{job="parcelflow"} == 1) < 2
+        for: 2m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }} has only {{ $value }} healthy pod(s)"
+          description: "Every service should run at least 2 pods: one more failure and it is down."
+
+      - alert: HighErrorRate
+        expr: |
+          sum by (service) (rate(http_requests_total{job="parcelflow", status="5xx"}[5m]))
+            / sum by (service) (rate(http_requests_total{job="parcelflow"}[5m])) > 0.05
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: "{{ $labels.service }}: {{ $value | humanizePercentage }} of the requests fail (5xx)"
+          description: "More than 5 % server errors for 2 minutes."
+
+      - alert: SlowResponses
+        expr: |
+          histogram_quantile(0.95,
+            sum by (service, le) (rate(http_request_duration_seconds_bucket{job="parcelflow"}[5m]))) > 0.5
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $labels.service }}: 95 % of the requests take up to {{ $value | humanizeDuration }}"
+          description: "The 95th percentile of the response time is above 500 ms for 5 minutes."
+
+      - alert: NotificationsFailing
+        expr: sum(increase(parcelflow_notifications_total{status="FAILED"}[10m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "{{ $value | humanize }} e-mail(s) could not be sent in the last 10 minutes"
+          description: "The Notification Service cannot reach the SMTP server (Mailpit)."
+
+      - alert: ParcelServiceUnreachable
+        expr: sum(increase(parcelflow_parcel_service_unavailable_total[5m])) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "The Dispatching Service could not reach the Parcel Service ({{ $value | humanize }} times in 5 min)"
+          description: "Dispatches are refused with 503 while this lasts."
