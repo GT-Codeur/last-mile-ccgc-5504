@@ -31,3 +31,42 @@ def send(client, notification_payload):
         return client.post("/notifications", json={**notification_payload, **overrides})
 
     return _send
+
+
+# ---------- Logs and metrics (app/observability.py) ----------
+import json as _json  # noqa: E402
+import logging as _logging  # noqa: E402
+
+from prometheus_client import REGISTRY as _REGISTRY  # noqa: E402
+
+from app import observability as _observability  # noqa: E402
+
+
+class _JsonLines(_logging.Handler):
+    def __init__(self):
+        super().__init__()
+        self.setFormatter(_observability.JsonFormatter("test"))
+        self.lines = []
+
+    def emit(self, record):
+        # Formatted right away, like the real handler: the request_id is read while the request runs.
+        self.lines.append(_json.loads(self.format(record)))
+
+
+@pytest.fixture
+def json_logs():
+    """Every log line written during the test, already parsed from JSON (levels INFO and above)."""
+    handler = _JsonLines()
+    _logging.getLogger().addHandler(handler)
+    yield handler.lines
+    _logging.getLogger().removeHandler(handler)
+
+
+@pytest.fixture
+def metric():
+    """metric(name, **labels) -> current value of a Prometheus series (0 if it does not exist yet).
+    Counters are global to the process, so tests compare the value before and after."""
+    def _value(name, **labels):
+        return _REGISTRY.get_sample_value(name, labels) or 0.0
+
+    return _value

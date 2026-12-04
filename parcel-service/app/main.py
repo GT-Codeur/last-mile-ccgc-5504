@@ -1,3 +1,4 @@
+import logging
 import secrets
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
@@ -5,11 +6,22 @@ from typing import List, Optional
 
 from bson import ObjectId
 from fastapi import FastAPI, HTTPException, Query, status
+from prometheus_client import Counter
 from pymongo import ReturnDocument
 from pymongo.errors import DuplicateKeyError
 
-from . import notifier, schemas
+from . import notifier, observability, schemas
 from .database import client, parcels
+
+SERVICE = "parcel-service"
+observability.setup_logging(SERVICE)
+logger = logging.getLogger(__name__)
+
+# Business metrics (the HTTP metrics come from observability.instrument)
+PARCELS_CREATED = Counter("parcelflow_parcels_created_total", "Parcels registered")
+PARCEL_STATUS_CHANGES = Counter(
+    "parcelflow_parcel_status_changes_total", "Parcel status changes, by new status", ["status"]
+)
 
 # Allowed status changes (a simple state machine)
 TRANSITIONS = {
@@ -30,6 +42,7 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="Parcel Service", version="1.0.0", lifespan=lifespan)
+observability.instrument(app)
 
 
 def now_utc() -> datetime:
@@ -69,7 +82,7 @@ def parse_id(parcel_id: str) -> ObjectId:
 @app.get("/health", tags=["health"])
 def health():
     """Liveness: the process is up."""
-    return {"status": "ok", "service": "parcel-service"}
+    return {"status": "ok", "service": SERVICE}
 
 
 @app.get("/ready", tags=["health"])
@@ -102,6 +115,10 @@ def create_parcel(payload: schemas.ParcelCreate):
     else:
         raise HTTPException(status_code=500, detail="Could not generate a tracking number")
     doc["_id"] = result.inserted_id
+    PARCELS_CREATED.inc()
+    logger.info(
+        "parcel created", extra={"parcel_id": str(doc["_id"]), "tracking_number": doc["tracking_number"]}
+    )
     notifier.notify_status_change(doc)
     return to_out(doc)
 
@@ -157,5 +174,15 @@ def update_status(parcel_id: str, payload: schemas.StatusUpdate):
     if not updated:
         raise HTTPException(status_code=409, detail="Parcel was changed by someone else, try again")
 
+    PARCEL_STATUS_CHANGES.labels(status=new_status).inc()
+    logger.info(
+        "parcel status changed",
+        extra={
+            "parcel_id": parcel_id,
+            "tracking_number": updated["tracking_number"],
+            "from_status": doc["status"],
+            "to_status": new_status,
+        },
+    )
     notifier.notify_status_change(updated, payload.note)
     return to_out(updated)
